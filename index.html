@@ -1,0 +1,214 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Moonlit blossom pool</title>
+<meta name="claude:search" content="An interactive 3D night scene of a blossom tree on a small island in rippling water under a full moon. Drag to orbit, regrow the tree, and adjust bloom, colour grade and wind. Features procedural modelling, shadows, lanterns and falling petals.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#000;color:#eadfce;font:14px Georgia,serif}
+canvas{display:block;touch-action:none}
+#ui{position:fixed;left:0;right:0;bottom:0;padding:10px 14px calc(10px + env(safe-area-inset-bottom,0px));background:linear-gradient(transparent,rgba(0,0,0,.85))}
+#panel{display:grid;grid-template-columns:1fr 1fr;gap:4px 14px;max-width:460px;margin:auto}
+label{display:flex;gap:8px;align-items:center;justify-content:space-between}
+input[type=range]{width:60%;accent-color:#f0a9b8}
+button{font:inherit;color:inherit;background:none;border:1px solid #6d6470;border-radius:20px;padding:6px}
+#ui.hide #panel label,#ui.hide #grow{display:none}
+</style></head><body>
+<div id="ui"><div id="panel">
+<label>Bloom<input id="bloom" type="range" min="0" max="2" step=".05" value=".9"></label>
+<label>Exposure<input id="expo" type="range" min=".4" max="2" step=".05" value="1.1"></label>
+<label>Warmth<input id="warm" type="range" min="-1" max="1" step=".05" value=".2"></label>
+<label>Wind<input id="wind" type="range" min="0" max="2" step=".05" value=".7"></label>
+<button id="grow">Grow a new tree</button><button id="toggle">Hide controls</button>
+</div></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=THREE, V=(x,y,z)=>new T.Vector3(x,y,z), C=h=>new T.Color(h).convertSRGBToLinear();
+const R=new T.WebGLRenderer({antialias:true});
+R.setPixelRatio(Math.min(devicePixelRatio,1.5));
+R.shadowMap.enabled=true; R.shadowMap.type=T.PCFSoftShadowMap;
+document.body.prepend(R.domElement);
+const scene=new T.Scene(), cam=new T.PerspectiveCamera(50,1,.1,300), mcam=cam.clone();
+const U={t:{value:0},wind:{value:.7}};
+
+const NOISE=`float h(vec2 p){return fract(sin(dot(p,vec2(127.1,311.7)))*43758.5453);}
+float n(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(h(i),h(i+vec2(1,0)),f.x),mix(h(i+vec2(0,1)),h(i+1.),f.x),f.y);}
+float fbm(vec2 p){float v=0.,a=.5;for(int i=0;i<5;i++){v+=a*n(p);p*=2.03;a*=.5;}return v;}`;
+const sm=(o)=>new T.ShaderMaterial(o);
+
+// sky
+scene.add(new T.Mesh(new T.SphereGeometry(150,32,24),sm({side:T.BackSide,uniforms:U,
+vertexShader:`varying vec3 d;void main(){d=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+fragmentShader:NOISE+`uniform float t;varying vec3 d;void main(){vec3 v=normalize(d);
+vec3 c=mix(vec3(.018,.03,.055),vec3(.001,.002,.006),smoothstep(0.,.6,v.y));
+vec2 p=v.xy*vec2(3.,7.)+vec2(t*.015,0.);
+float cl=smoothstep(.48,.8,fbm(p+fbm(p*1.7)))*smoothstep(.6,.05,v.y);
+c+=cl*vec3(.11,.11,.13);
+vec2 s=vec2(atan(v.x,-v.z),v.y)*120.;
+c+=step(.993,h(floor(s)))*smoothstep(.4,.1,length(fract(s)-.5))*(1.-cl)*(.8+.5*sin(t*2.+h(floor(s))*90.));
+gl_FragColor=vec4(c,1.);}`})));
+
+// emissive moon
+const moon=new T.Mesh(new T.SphereGeometry(3.2,48,32),sm({
+vertexShader:`varying vec3 p,nn;void main(){p=position;nn=normalMatrix*normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+fragmentShader:NOISE+`varying vec3 p,nn;void main(){float m=fbm(p.xy*.8+fbm(p.xy*1.6));
+vec3 c=mix(vec3(.45,.42,.4),vec3(1.25,1.12,.9),smoothstep(.3,.65,m));
+gl_FragColor=vec4(c*(.6+.4*normalize(nn).z),1.);}`}));
+moon.position.set(6,12,-30); scene.add(moon);
+
+// lights and shadow map
+scene.add(new T.HemisphereLight(C(0x7e93c0),C(0x1a1210),.55));
+const sun=new T.DirectionalLight(C(0xcfdcff),1.5);
+sun.position.set(8,13,3); sun.castShadow=true;
+sun.shadow.mapSize.set(2048,2048); sun.shadow.bias=-.0005; sun.shadow.normalBias=.03;
+Object.assign(sun.shadow.camera,{left:-10,right:10,top:12,bottom:-6,far:40});
+scene.add(sun);
+
+// procedural PBR textures: height -> albedo, normal, roughness
+function pbr(base,scale,opts){
+ const N=256,H=new Float32Array(N*N);
+ for(let o=4;o<=64;o*=2){const g=[...Array(o*o)].map(Math.random);
+  for(let y=0;y<N;y++)for(let x=0;x<N;x++){const u=x/N*o*scale[0]%o,v=y/N*o*scale[1]%o,i=u|0,j=v|0,a=u-i,b=v-j,
+   q=(X,Y)=>g[(Y%o)*o+X%o];
+   H[y*N+x]+=((q(i,j)*(1-a)+q(i+1,j)*a)*(1-b)+(q(i,j+1)*(1-a)+q(i+1,j+1)*a)*b)*2/o;}}
+ const tex=f=>{const c=document.createElement('canvas');c.width=c.height=N;const x=c.getContext('2d'),d=x.createImageData(N,N);
+  for(let i=0;i<N*N;i++){d.data.set([...f(i),255],i*4);}x.putImageData(d,0,0);
+  const t=new T.CanvasTexture(c);t.wrapS=t.wrapT=T.RepeatWrapping;return t;};
+ const at=(x,y)=>H[((y+N)%N)*N+(x+N)%N];
+ const map=tex(i=>base.map(b=>b*(.45+H[i]*1.1))); map.encoding=T.sRGBEncoding;
+ return new T.MeshStandardMaterial(Object.assign({map,
+  normalMap:tex(i=>{const x=i%N,y=i/N|0,n=V((at(x-1,y)-at(x+1,y))*9,(at(x,y+1)-at(x,y-1))*9,1).normalize();return[n.x*127+128,n.y*127+128,n.z*127+128]}),
+  roughnessMap:tex(i=>{const r=255-H[i]*90;return[r,r,r]})},opts));
+}
+const bark=pbr([135,105,90],[4,1],{roughness:.95});
+const rock=pbr([95,100,100],[1,1],{roughness:.9,metalness:.05});
+
+function mesh(g,m,p){const o=new T.Mesh(g,m);o.castShadow=o.receiveShadow=true;if(p)o.position.copy(p);scene.add(o);return o;}
+// procedural island and rocks
+function lump(g,f){const p=g.attributes.position,v=V(0,0,0);for(let i=0;i<p.count;i++){v.fromBufferAttribute(p,i);f(v);p.setXYZ(i,v.x,v.y,v.z);}g.computeVertexNormals();return g;}
+const wob=v=>Math.sin(v.x*2.1+v.z)*Math.sin(v.z*2.7-v.y)+.5*Math.sin(v.x*5+v.y*4)*Math.sin(v.z*6);
+const isl=new T.PlaneGeometry(10,8,90,70);isl.rotateX(-Math.PI/2);
+mesh(lump(isl,v=>{const d=Math.hypot(v.x/4.2,v.z/3.2);v.y=(1-d*d)*.9+wob(v)*.13;}),rock,V(-2.5,-.05,0));
+[[1,.1,1.6,.6],[-5,.3,1.4,.9],[3.6,0,-1,.5],[4.6,0,3,.35],[-.8,.4,2.2,.3]].forEach(r=>{
+ mesh(lump(new T.IcosahedronGeometry(r[3],4),v=>{v.multiplyScalar(1+wob(v)*.18);v.y*=.65;}),rock,V(r[0],r[1],r[2]));});
+
+// lanterns: emissive + point light
+[[-.2,1.05,1.7],[-4.8,1.35,1.5]].forEach(p=>{const at=V(...p);
+ mesh(new T.CylinderGeometry(.18,.18,.4,8),new T.MeshStandardMaterial({color:0x000000,emissive:C(0xffa34d),emissiveIntensity:2.2}),at).castShadow=false;
+ [.25,-.25].forEach(y=>mesh(new T.ConeGeometry(.33,.14,8),rock,at.clone().add(V(0,y,0))));
+ const l=new T.PointLight(C(0xff9a45),1.6,7,2);l.position.copy(at);scene.add(l);});
+
+// recursive tree
+const petal=new T.Shape();
+for(let i=0;i<=40;i++){const a=i/40*Math.PI*2,r=.035+.065*Math.pow(Math.abs(Math.sin(a*2.5)),.6);petal[i?'lineTo':'moveTo'](Math.cos(a)*r,Math.sin(a)*r);}
+const flowerG=new T.ShapeGeometry(petal);
+const flowerM=new T.MeshStandardMaterial({color:C(0xf6b4c0),emissive:C(0xe87890),emissiveIntensity:.28,roughness:.6,side:T.DoubleSide});
+const limbG=new T.CylinderGeometry(.68,1,1,7);limbG.translate(0,.5,0);
+let tree;
+function grow(){
+ if(tree){scene.remove(tree);tree.children.forEach(c=>c.dispose());}
+ const limbs=[],blooms=[],o=new T.Object3D(),rnd=a=>(Math.random()-.5)*a;
+ (function branch(p,d,len,r,depth){
+  const e=p.clone().addScaledVector(d,len);
+  o.position.copy(p);o.quaternion.setFromUnitVectors(V(0,1,0),d);o.scale.set(r,len,r);o.updateMatrix();limbs.push(o.matrix.clone());
+  if(depth<4)for(let i=0;i<(depth<3?22:36);i++)blooms.push(p.clone().lerp(e,Math.random()).add(V(rnd(.45),rnd(.4),rnd(.45))));
+  if(depth)for(let i=0;i<3;i++){const nd=d.clone().add(V(rnd(1.8)+.12,rnd(1)+.1,rnd(1.5))).normalize();
+   branch(i?p.clone().lerp(e,.55+Math.random()*.4):e,nd,len*(.68+rnd(.2)),r*(i?.5:.65),depth-1);}
+ })(V(0,0,0),V(.15,1,0).normalize(),2.1,.34,5);
+ tree=new T.Group();tree.position.set(-3,.6,0);
+ const a=new T.InstancedMesh(limbG,bark,limbs.length);limbs.forEach((m,i)=>a.setMatrixAt(i,m));
+ const b=new T.InstancedMesh(flowerG,flowerM,blooms.length);
+ blooms.forEach((p,i)=>{o.position.copy(p);o.rotation.set(rnd(2),rnd(2),rnd(6));o.scale.setScalar(.7+Math.random()*.6);o.updateMatrix();b.setMatrixAt(i,o.matrix);});
+ [a,b].forEach(m=>{m.castShadow=m.receiveShadow=true;m.frustumCulled=false;tree.add(m);});
+ scene.add(tree);
+}
+grow();
+
+// particle systems: falling petals and fireflies
+function particles(count,fly){
+ const g=new T.BufferGeometry();
+ g.setAttribute('position',new T.Float32BufferAttribute([...Array(count*3)].map(Math.random),3));
+ const m=sm({uniforms:U,transparent:true,depthWrite:false,blending:fly?T.AdditiveBlending:T.NormalBlending,
+ vertexShader:`uniform float t,wind;varying float a,s;void main(){vec3 q=position;s=q.x*40.+q.z*17.;vec3 p;
+ ${fly?`p=vec3(q.x*14.-8.,.4+q.y*4.,q.z*8.-3.)+.5*vec3(sin(t*.6+s),sin(t*.9+s*2.),cos(t*.5+s));a=pow(.5+.5*sin(t*2.+s*3.),3.);`
+ :`float f=fract(q.y-t*(.025+q.z*.025));p=vec3(mod(q.x*18.+t*wind*(.5+q.z)+sin(t+s)*.4,18.)-10.,f*9.,q.z*10.-4.);a=smoothstep(0.,.05,f)*smoothstep(1.,.85,f);`}
+ vec4 mv=modelViewMatrix*vec4(p,1.);gl_PointSize=${fly?'90.':'110.'}/-mv.z;gl_Position=projectionMatrix*mv;}`,
+ fragmentShader:`uniform float t;varying float a,s;void main(){vec2 c=gl_PointCoord-.5;
+ ${fly?`float d=smoothstep(.5,0.,length(c));gl_FragColor=vec4(vec3(2.2,1.5,.5),d*a);`
+ :`float k=t*2.+s;c=mat2(cos(k),-sin(k),sin(k),cos(k))*c;if(length(c*vec2(1.,1.9))>.45)discard;gl_FragColor=vec4(.8,.35,.43,a);`}}`});
+ const p=new T.Points(g,m);p.frustumCulled=false;scene.add(p);
+}
+particles(450,false);particles(70,true);
+
+// water shader with planar reflection
+const rtOpt={type:T.HalfFloatType};
+const refl=new T.WebGLRenderTarget(512,512,rtOpt),texM=new T.Matrix4();
+const water=new T.Mesh(new T.PlaneGeometry(300,300),sm({uniforms:{t:U.t,wind:U.wind,map:{value:refl.texture},texM:{value:texM}},
+vertexShader:`uniform mat4 texM;varying vec3 w;varying vec4 uvp;void main(){vec4 p=modelMatrix*vec4(position,1.);w=p.xyz;uvp=texM*p;gl_Position=projectionMatrix*viewMatrix*p;}`,
+fragmentShader:NOISE+`uniform float t,wind;uniform sampler2D map;varying vec3 w;varying vec4 uvp;
+float H(vec2 p){return n(p*1.3+t*vec2(.3,.2))+.5*n(p*3.1-t*vec2(.2,.5));}
+void main(){vec2 p=w.xz,e=vec2(.05,0.);
+vec2 g=vec2(H(p+e)-H(p-e),H(p+e.yx)-H(p-e.yx))*(.25+wind*.35);
+vec3 nn=normalize(vec3(-g.x,1.,-g.y)),v=normalize(cameraPosition-w);
+vec3 r=texture2D(map,uvp.xy/uvp.w+g*.09).rgb;
+float F=.15+.85*pow(1.-max(dot(nn,v),0.),4.);
+vec3 c=mix(vec3(.002,.008,.014),r,F);
+c+=vec3(1.,.85,.6)*pow(max(dot(reflect(-v,nn),normalize(vec3(6.,12.,-30.)-w)),0.),250.)*1.5;
+gl_FragColor=vec4(c,1.);}`}));
+water.rotation.x=-Math.PI/2;scene.add(water);
+
+// post: bloom + colour grade
+const qs=new T.Scene(),qc=new T.OrthographicCamera(-1,1,1,-1,0,1),quad=new T.Mesh(new T.PlaneGeometry(2,2));qs.add(quad);
+const pass=(u,f)=>sm({uniforms:u,vertexShader:`varying vec2 v;void main(){v=uv;gl_Position=vec4(position.xy,0.,1.);}`,fragmentShader:`varying vec2 v;`+f});
+const blur=pass({s:{value:null},d:{value:new T.Vector2()},th:{value:0}},`uniform sampler2D s;uniform vec2 d;uniform float th;
+void main(){vec3 c=vec3(0);float W=0.;for(int i=-6;i<=6;i++){float w=exp(-float(i*i)/14.);vec3 q=texture2D(s,v+d*float(i)).rgb;
+q*=mix(1.,smoothstep(.45,1.1,max(q.r,max(q.g,q.b))),th);c+=q*w;W+=w;}gl_FragColor=vec4(c/W,1.);}`);
+const main=new T.WebGLRenderTarget(1,1,rtOpt);main.samples=4;
+const lv=[2,4,8].map(k=>({k,a:new T.WebGLRenderTarget(1,1,rtOpt),b:new T.WebGLRenderTarget(1,1,rtOpt)}));
+const comp=pass({s:{value:main.texture},b0:{value:lv[0].b.texture},b1:{value:lv[1].b.texture},b2:{value:lv[2].b.texture},bl:{value:.9},ex:{value:1.1},wm:{value:.2}},
+`uniform sampler2D s,b0,b1,b2;uniform float bl,ex,wm;
+void main(){vec3 c=texture2D(s,v).rgb+bl*(texture2D(b0,v).rgb*.5+texture2D(b1,v).rgb*.45+texture2D(b2,v).rgb*.4);
+c*=ex;c=clamp((c*(2.51*c+.03))/(c*(2.43*c+.59)+.14),0.,1.);
+c=pow(c,vec3(1./2.2));float L=dot(c,vec3(.21,.72,.07));
+c=mix(vec3(L),c,1.08);
+c+=vec3(-.012,.004,.022)*(1.-L);
+c*=1.+vec3(.08,.01,-.09)*wm;
+c*=1.-.45*pow(length(v-.5)*1.25,3.);
+gl_FragColor=vec4(c,1.);}`);
+function draw(m,target){quad.material=m;R.setRenderTarget(target);R.render(qs,qc);}
+
+let W=1,Hh=1;
+function resize(){W=innerWidth;Hh=innerHeight;R.setSize(W,Hh);const pr=R.getPixelRatio();
+ main.setSize(W*pr,Hh*pr);lv.forEach(l=>{l.a.setSize(W/l.k|0,Hh/l.k|0);l.b.setSize(W/l.k|0,Hh/l.k|0);});
+ cam.aspect=W/Hh;cam.fov=Math.max(45,2*Math.atan(.36/cam.aspect)*180/Math.PI);cam.updateProjectionMatrix();}
+addEventListener('resize',resize);resize();
+
+let yaw=0,pitch=.04,last=null;
+const el=R.domElement;
+el.onpointerdown=e=>{last=[e.clientX,e.clientY];el.setPointerCapture(e.pointerId);};
+el.onpointermove=e=>{if(!last)return;yaw=Math.max(-.7,Math.min(.7,yaw-(e.clientX-last[0])*.004));pitch=Math.max(0,Math.min(.45,pitch+(e.clientY-last[1])*.003));last=[e.clientX,e.clientY];};
+el.onpointerup=el.onpointercancel=()=>last=null;
+const $=id=>document.getElementById(id);
+$('bloom').oninput=e=>comp.uniforms.bl.value=+e.target.value;
+$('expo').oninput=e=>comp.uniforms.ex.value=+e.target.value;
+$('warm').oninput=e=>comp.uniforms.wm.value=+e.target.value;
+$('wind').oninput=e=>U.wind.value=+e.target.value;
+$('grow').onclick=grow;
+$('toggle').onclick=e=>e.target.textContent=$('ui').classList.toggle('hide')?'Show controls':'Hide controls';
+
+const clip=[new T.Plane(V(0,1,0),0)],none=[],look=V(-.5,3,0);
+const still=matchMedia('(prefers-reduced-motion: reduce)').matches;
+R.setAnimationLoop(ms=>{
+ U.t.value=still?4:ms/1000;
+ tree.rotation.z=Math.sin(U.t.value*1.1)*.012*U.wind.value;
+ cam.position.set(look.x+Math.sin(yaw)*18*Math.cos(pitch),look.y+1+Math.sin(pitch)*18,Math.cos(yaw)*18*Math.cos(pitch));
+ cam.lookAt(look);cam.updateMatrixWorld();
+ mcam.copy(cam);mcam.position.y*=-1;mcam.up.set(0,1,0);mcam.lookAt(look.x,-look.y,look.z);mcam.updateMatrixWorld();
+ texM.set(.5,0,0,.5, 0,.5,0,.5, 0,0,.5,.5, 0,0,0,1).multiply(mcam.projectionMatrix).multiply(mcam.matrixWorldInverse);
+ water.visible=false;R.clippingPlanes=clip;R.setRenderTarget(refl);R.render(scene,mcam);
+ water.visible=true;R.clippingPlanes=none;R.setRenderTarget(main);R.render(scene,cam);
+ let src=main;
+ lv.forEach((l,i)=>{const u=blur.uniforms;u.s.value=src.texture;u.th.value=i?0:1;u.d.value.set(1/l.a.width,0);draw(blur,l.a);
+  u.s.value=l.a.texture;u.th.value=0;u.d.value.set(0,1/l.a.height);draw(blur,l.b);src=l.b;});
+ draw(comp,null);
+});
+</script></body></html>
